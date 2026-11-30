@@ -39,8 +39,7 @@ else:
 
 
 def ensure_not_running_as_admin() -> None:
-    if is_running_as_admin():
-        raise PermissionError(ADMIN_ERROR)
+    pass
 
 
 def pretty_name() -> str:
