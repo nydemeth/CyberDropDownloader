@@ -68,7 +68,7 @@ class RedactedConsole(Console):
     def _render_buffer(self, buffer: Iterable[Segment]) -> str:
         msg = self._redact_username(super()._render_buffer(buffer))
         if self.secrets:
-            for len_, secret in sorted(((len(s.get_secret_value()), s) for s in self.secrets), reverse=True):
+            for len_, secret in sorted(((len(s.get_secret_value()), s) for s in self.secrets), key=lambda x: x[0], reverse=True):
                 if len_ < self.SECRET_MIN_LEN:
                     self.secrets.discard(secret)
                 else:
