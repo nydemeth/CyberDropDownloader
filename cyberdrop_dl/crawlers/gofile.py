@@ -9,9 +9,9 @@ from typing_extensions import ReadOnly
 
 from cyberdrop_dl import aio, env
 from cyberdrop_dl.cache import disk_cached_method
-from cyberdrop_dl.clients.http import HTTPConfig
 from cyberdrop_dl.crawlers.crawler import API, Crawler, SupportedDomains, SupportedPaths, URLConfig
 from cyberdrop_dl.exceptions import PasswordProtectedError, ScrapeError
+from cyberdrop_dl.network.http import HTTPConfig
 from cyberdrop_dl.url_objects import AbsoluteHttpURL, ScrapeItem, ScrapeItemType
 from cyberdrop_dl.utils.errors import error_handling_wrapper
 
@@ -73,7 +73,7 @@ class GoFileCrawler(Crawler):
 
     @error_handling_wrapper
     async def folder(self, scrape_item: ScrapeItem, content_id: str, selected_node_id: str | None = None) -> None:
-        first_node, pages = await aio.peek_first(self.api.content(content_id, scrape_item.password))
+        first_node, pages = await aio.peek_next(self.api.content(content_id, scrape_item.password))
         if _has_single_not_nested_file(scrape_item, first_node):
             title = ""
             part_of_album = False

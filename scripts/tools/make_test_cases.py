@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import operator
 import subprocess
 import tempfile
 from pathlib import Path
@@ -8,10 +9,10 @@ from typing import TYPE_CHECKING, Any
 
 from cyclopts import App
 
+from cyberdrop_dl import context
 from cyberdrop_dl.__main__ import run_cdl
+from cyberdrop_dl.appdata import AppData, AppDirs
 from cyberdrop_dl.config import Config
-from cyberdrop_dl.config.appdata import AppData, AppDirs
-from cyberdrop_dl.crawlers import SKIP_DOWNLOAD
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
@@ -54,13 +55,12 @@ def parse_jsonl(file: Path, keys: Sequence[str]) -> Generator[tuple[str, str, Te
 
 
 def run_test(url_txt: Path, main_log: Path) -> None:
-    with tempfile.TemporaryDirectory(prefix="cdl_test") as temp:
+    with tempfile.TemporaryDirectory(prefix="cdl_test") as temp, context.enter(context.SKIP_DOWNLOAD, True):
         appdata = AppData.from_dirs(AppDirs.from_path(Path(temp) / "test_appdata"))
         appdata.config_file.parent.mkdir(parents=True, exist_ok=True)
         appdata.config_file.touch()
         appdata.db_file.touch()
-        _ = SKIP_DOWNLOAD.set(True)
-        _ = run_cdl(
+        run_cdl(
             [
                 "download",
                 "--database-file",
@@ -79,6 +79,7 @@ def run_test(url_txt: Path, main_log: Path) -> None:
                 "--flaresolverr-concurrency",
                 "3",
                 "--dump-json",
+                "--no-update-check",
                 "--ui",
                 "simple",
             ]
@@ -94,11 +95,12 @@ def create_test_files(file: Path) -> None:
         site_tests.setdefault(url, []).append(results)
 
     test_files: list[Path] = []
+    sort_key = operator.itemgetter("id")
     for domain, cases in all_results.items():
         test_cases = [
             {
                 "url": url,
-                "results": results,
+                "results": sorted(results, key=sort_key),
                 "count": len(results),
             }
             for url, results in cases.items()
@@ -112,10 +114,12 @@ def create_test_files(file: Path) -> None:
 
 
 app = App()
+def_log_file = Path("test_run.log")
+def_input = Path("URLs.txt")
 
 
 @app.default()
-def run(main_log: Path = Path("test_run.log"), url_txt: Path = Path("URLs.txt")) -> None:  # pyright: ignore[reportCallInDefaultInitializer]
+def run(main_log: Path = def_log_file, url_txt: Path = def_input) -> None:
     main_log, url_txt = map(Path.resolve, (main_log, url_txt))
     run_test(url_txt, main_log)
     json_l = main_log.with_suffix(".results.jsonl")

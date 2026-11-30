@@ -14,6 +14,8 @@ auth:
     api_key: null
   real_debrid:
     api_key: null
+  tinglr:
+    api_key: null
 cookies: null
 crawlers:
   bandcamp:
@@ -31,9 +33,6 @@ crawlers:
     external: true
     reposts: false
     threads: true
-  clonr:
-    use_source: false
-    zip: false
   clypit:
     prefer_mp3: false
   disabled: []
@@ -198,7 +197,6 @@ network:
   proxy: null
   rate_limit: 25.0
   read_timeout: 300.0
-  ssl_context: truststore+certifi
   tls:
     ca_certs: []
     min_version: "1.2"
@@ -207,6 +205,7 @@ network:
 notifications:
   apprise: []
   webhook: null
+preallocate: true
 restrict_path: []
 sort:
   enabled: false

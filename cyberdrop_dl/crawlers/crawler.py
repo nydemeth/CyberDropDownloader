@@ -7,20 +7,17 @@ import logging
 import re
 from abc import ABC, abstractmethod
 from collections import Counter
-from contextvars import ContextVar
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, Concatenate, Final, Literal, Self, Unpack, final
 
 from aiohttp import hdrs
 
-from cyberdrop_dl import aio
+from cyberdrop_dl import aio, context
 from cyberdrop_dl.cache import TTLCacheAdapter
-from cyberdrop_dl.clients.downloads import IGNORE_CONTENT_TYPE
-from cyberdrop_dl.clients.http import HTTPClient, HTTPConfig, HTTPContext, HTTPMixin
 from cyberdrop_dl.config.settings import MAX_RATE_LIMIT
-from cyberdrop_dl.constants import USE_RETRY_PATH, FileExt, HttpMethod
-from cyberdrop_dl.crawlers import ALLOW_NO_EXT, SKIP_DOWNLOAD, Registry
+from cyberdrop_dl.constants import FileExt, HttpMethod
+from cyberdrop_dl.crawlers import Registry
 from cyberdrop_dl.crawlers._hls import HLSMixin
 from cyberdrop_dl.downloader.http import Downloader
 from cyberdrop_dl.exceptions import MaxChildrenError, NoExtensionError, ScrapeError
@@ -33,24 +30,28 @@ from cyberdrop_dl.filepath import (
 )
 from cyberdrop_dl.mediaprops import Codecs, ISO639Subtitle, Resolution, ResolvedISO639Subtitle
 from cyberdrop_dl.models.validators import strings
-from cyberdrop_dl.url_objects import AbsoluteHttpURL, MediaItem, MuxVideo, ScrapeItem, is_absolute_http_url
-from cyberdrop_dl.utils import css, dates, enter_context, fast_cache, is_blob_or_svg, m3u8, strict_variadic, unique
+from cyberdrop_dl.network.headers import get_content_disposition_filename
+from cyberdrop_dl.network.http import HTTPClient, HTTPConfig, HTTPContext, HTTPMixin
+from cyberdrop_dl.url_objects import AbsoluteHttpURL, ExtraInfo, MediaItem, MuxVideo, ScrapeItem, is_absolute_http_url
+from cyberdrop_dl.utils import css, dates, fast_cache, is_blob_or_svg, m3u8, strict_variadic, unique
 from cyberdrop_dl.utils.dataclass import ConfigDataclass, DictDataclass, struct
 from cyberdrop_dl.utils.errors import OnExceptionCallback, error_handling_context
 from cyberdrop_dl.utils.urls import (
     URLDeduper,
+    ensure_trailing_slash,
     is_within_domain,
     matches_any_host,
+    name_from_url,
     parse_http_url,
     path_frag,
     path_qs,
     path_qs_frag,
     remove_trailing_slash,
+    sort_query,
 )
 
 if TYPE_CHECKING:
     import datetime as dt
-    import http.cookies
     from collections.abc import (
         AsyncIterator,
         Awaitable,
@@ -66,11 +67,12 @@ if TYPE_CHECKING:
     from aiohttp.typedefs import LooseCookies
     from bs4 import BeautifulSoup, Tag
 
-    from cyberdrop_dl.clients.request import RequestParams
-    from cyberdrop_dl.clients.response import AbstractResponse
     from cyberdrop_dl.config import Config
-    from cyberdrop_dl.database import Database
+    from cyberdrop_dl.cookies import SiteCookies
+    from cyberdrop_dl.database.db import Database
     from cyberdrop_dl.manager import Manager
+    from cyberdrop_dl.network.request import RequestParams
+    from cyberdrop_dl.network.response import AbstractResponse
     from cyberdrop_dl.progress.scraping import ScrapingUI
 
 logger = logging.getLogger(__name__)
@@ -80,8 +82,7 @@ type SupportedPaths = dict[str, str | tuple[str, ...]]
 type SupportedDomains = tuple[str, ...]
 type DebridURL = Callable[[], Awaitable[AbsoluteHttpURL]] | AbsoluteHttpURL | None
 
-ORIGIN: ContextVar[AbsoluteHttpURL] = ContextVar("ORIGIN")
-_CHECK_DL_CAPACITY: ContextVar[bool] = ContextVar("_CHECK_DL_CAPACITY")
+
 _HASH_PREFIXES = "md5:", "sha1:", "sha256:", "xxh128:"
 
 
@@ -149,25 +150,6 @@ class CrawlerInfo:
         me = dict(self)
         me["primary_url"] = str(self.primary_url)
         return me
-
-
-@struct(kw_only=False)
-class SiteCookies:
-    raw: http.cookies.BaseCookie[str]
-
-    def get(self, name: str, /) -> str | None:
-        if morsel := self.raw.get(name):
-            return morsel.value
-
-    def __getitem__(self, name: str, /) -> str:
-        value = self.get(name)
-        if value is None:
-            raise KeyError(name)
-        return value
-
-    def keys(self) -> tuple[str, ...]:
-        # dict protocol
-        return tuple(self.raw.keys())
 
 
 class _CrawlerLogger(logging.LoggerAdapter[logging.Logger]):
@@ -282,7 +264,7 @@ class Crawler(HTTPMixin, HLSMixin, ABC):
         self._semaphore: asyncio.Semaphore = asyncio.Semaphore(40)
         self.config: Config = manager.config
         self.client: HTTPClient = manager.http_client
-        _CHECK_DL_CAPACITY.set(self.config.downloads.back_pressure)
+        context.CHECK_DL_CAPACITY.set(self.config.downloads.back_pressure)
 
         self.downloader: Downloader = self._build_downloader()
 
@@ -388,7 +370,7 @@ class Crawler(HTTPMixin, HLSMixin, ABC):
             Registry.concrete.add(cls)
 
     async def __throttle(self) -> None:
-        if _CHECK_DL_CAPACITY.get():
+        if context.CHECK_DL_CAPACITY.get():
             await self.downloader.capacity.wait()
 
     def __json_resp_check__(self, json_resp: Any, resp: AbstractResponse[Any], /) -> None:
@@ -467,7 +449,7 @@ class Crawler(HTTPMixin, HLSMixin, ABC):
     @final
     @property
     def origin(self) -> AbsoluteHttpURL:
-        return ORIGIN.get()
+        return context.ORIGIN.get()
 
     @property
     def separate_posts(self) -> bool:
@@ -525,8 +507,15 @@ class Crawler(HTTPMixin, HLSMixin, ABC):
         Override it to transform thumbnail URLs into full res URLs or URLs in an old unsupported format into a new one"""
         if cls.REPLACE_OLD_DOMAINS_REGEX is not None:
             new_host = re.sub(cls.REPLACE_OLD_DOMAINS_REGEX, cls.PRIMARY_URL.host, url.host)
-            return url.with_host(new_host)
-        return url
+            url = url.with_host(new_host)
+
+        host = url.host
+        if host.startswith(pf := "www."):
+            while host.startswith(pf):
+                host = host.removeprefix(pf)
+            host = pf + host
+
+        return url.with_host(host)
 
     async def raise_exc(self, item: ScrapeItem | AbsoluteHttpURL, exc: type[Exception] | Exception | str | int) -> None:
         async with self.catch_errors(item):
@@ -538,7 +527,7 @@ class Crawler(HTTPMixin, HLSMixin, ABC):
     def new_task_id(self, url: AbsoluteHttpURL):
         """Creates a new task_id (shows the URL in the UI and logs)"""
         self.log.info(f"Scraping {url}")
-        _ = ORIGIN.set(url.origin())
+        context.ORIGIN.set(url.origin())
         return self.tui.scrape.new(url)
 
     @final
@@ -649,7 +638,7 @@ class Crawler(HTTPMixin, HLSMixin, ABC):
         Referer is the referer to use for the db, not the actual HTTP referer"""
 
         media_item = self._create_media_item(dl)
-        if not USE_RETRY_PATH.get():
+        if not context.USE_RETRY_PATH.get():
             await asyncio.to_thread(check_path_traversal, self.config.download_folder, media_item.download_folder)
 
         check_dangerous_filename(media_item.download_filename or media_item.filename)
@@ -720,9 +709,14 @@ class Crawler(HTTPMixin, HLSMixin, ABC):
         try:
             return self.get_filename_and_ext(url.name).suffix
         except NoExtensionError:
-            async with self.request(url, method or self.__http_ctx__.probe_method, **kwargs) as resp:
-                name = resp.filename or "file"
-                return self.get_filename_and_ext(name, mime_type=resp.content_type).suffix
+            return await self._sniff_ext(url, method, **kwargs)
+
+    async def _sniff_ext(
+        self, url: AbsoluteHttpURL, /, method: HttpMethod | None = None, **kwargs: Unpack[RequestParams]
+    ) -> str:
+        async with self.request(url, method or self.__http_ctx__.probe_method, **kwargs) as resp:
+            name = get_content_disposition_filename(resp.headers) or "file"
+            return self.get_filename_and_ext(name, mime_type=resp.content_type, assume_ext=None).suffix
 
     def _prepare_headers(self, scrape_item: ScrapeItem) -> dict[str, str]:
         return {
@@ -735,12 +729,12 @@ class Crawler(HTTPMixin, HLSMixin, ABC):
         self, media_item: MediaItem, streams: m3u8.Rendition | MuxVideo | None, *, skip: bool = False
     ) -> None:
         if self.__dl_config__.impersonate is not None:
-            media_item.extra_info["impersonate"] = self.__dl_config__.impersonate
+            media_item.extra_info[ExtraInfo.IMPERSONATE] = self.__dl_config__.impersonate
         if self.__dl_config__.delay:
-            media_item.extra_info["delay"] = self.__dl_config__.delay
+            media_item.extra_info[ExtraInfo.DELAY] = self.__dl_config__.delay
 
         try:
-            if skip or SKIP_DOWNLOAD.get():
+            if skip or context.SKIP_DOWNLOAD.get():
                 return
 
             await self.downloader.run(media_item, streams)
@@ -782,7 +776,7 @@ class Crawler(HTTPMixin, HLSMixin, ABC):
     async def handle_media_item(self, media_item: MediaItem, streams: m3u8.Rendition | MuxVideo | None = None) -> None:
         self._prepare_media_item(media_item)
         with (
-            enter_context(IGNORE_CONTENT_TYPE, True)
+            context.enter(context.IGNORE_CONTENT_TYPE, True)
             if self.__dl_config__.ignore_content_type
             else contextlib.nullcontext()
         ):
@@ -802,6 +796,17 @@ class Crawler(HTTPMixin, HLSMixin, ABC):
 
         return False
 
+    @classmethod
+    def _get_normalized_referers(cls, referer: AbsoluteHttpURL) -> list[AbsoluteHttpURL]:
+
+        def options() -> Iterable[AbsoluteHttpURL]:
+            for url in (referer, sort_query(referer)):
+                yield url
+                yield remove_trailing_slash(url)
+                yield ensure_trailing_slash(url)
+
+        return sorted(set(options()))
+
     @final
     async def check_complete_from_referer(
         self: Crawler, referer: AbsoluteHttpURL, *, any_crawler: bool = False
@@ -811,7 +816,8 @@ class Crawler(HTTPMixin, HLSMixin, ABC):
         if `any_crawler` is `True`, checks database entries for all crawlers and returns `True` if at least 1 of them has marked it as completed
         """
         domain = None if any_crawler else self.DOMAIN
-        downloaded = await self.database.history.check_complete_by_referer(domain, referer)
+        referers = self._get_normalized_referers(referer)
+        downloaded = await self.database.history.check_complete_by_referer(domain, referers)
         if downloaded:
             logger.info(f"Skipping {referer} as it has already been downloaded")
             self.tui.files.stats.prev_completed += 1
@@ -861,6 +867,19 @@ class Crawler(HTTPMixin, HLSMixin, ABC):
         return ContainerChecker(completed, check)
 
     @final
+    async def get_completed_referer_by_album(self, album_id: str) -> ContainerChecker[set[str], AbsoluteHttpURL]:
+        completed = await self.database.history.query_completed_referer_by_album(self.DOMAIN, album_id)
+
+        def check(url: AbsoluteHttpURL) -> bool:
+            if completed and str(url) in completed:
+                logger.info("Skipping %s as it has already been downloaded", url)
+                self.tui.files.stats.prev_completed += 1
+                return True
+            return False
+
+        return ContainerChecker(completed, check)
+
+    @final
     def handle_external_links(self, scrape_item: ScrapeItem, *, reset: bool = True) -> None:
         """Maps external links to the scraper class."""
         if reset:
@@ -887,7 +906,7 @@ class Crawler(HTTPMixin, HLSMixin, ABC):
         try:
             return get_filename_and_ext(filename, mime_type, xenforo=cls._FORUM)
         except NoExtensionError:
-            if ALLOW_NO_EXT.get() and assume_ext:
+            if context.ALLOW_NO_EXT.get() and assume_ext:
                 return get_filename_and_ext(filename + assume_ext, mime_type, xenforo=cls._FORUM)
             raise
 
@@ -958,7 +977,7 @@ class Crawler(HTTPMixin, HLSMixin, ABC):
     @final
     @property
     def cookies(self) -> SiteCookies:
-        return SiteCookies(self.client.cookies.filter_cookies(self.PRIMARY_URL))
+        return self.client.get_cookies(self.PRIMARY_URL)
 
     @final
     def update_cookies(self, cookies: LooseCookies | Mapping[str, int | str], url: yarl.URL | None = None) -> None:
@@ -1022,10 +1041,7 @@ class Crawler(HTTPMixin, HLSMixin, ABC):
             assert selector, f"No selector was provided and {self.DOMAIN} does define a next_page_selector"
 
             def get_next_page(soup: BeautifulSoup, /) -> yarl.URL | str | None:
-                try:
-                    return css.select(soup, selector, "href")
-                except css.SelectorError:
-                    return None
+                return css.select_or_none(soup, selector, "href")
 
         while True:
             soup = await self.request_soup(page_url, impersonate=impersonate)
@@ -1046,10 +1062,23 @@ class Crawler(HTTPMixin, HLSMixin, ABC):
     ) -> None:
         """Download a direct link file. Filename will be the url slug"""
         url = url or scrape_item.url
-        name = filename or url.name or url.parent.name
+        url_name = name_from_url(url)
         async with self.catch_errors(url):
-            filename, ext = self.get_filename_and_ext(name, assume_ext=assume_ext)
-            await self.handle_file(url, scrape_item, name, ext, custom_filename=filename)
+            if filename:
+                try:
+                    cfilename, ext = self.get_filename_and_ext(filename, assume_ext=assume_ext)
+                except NoExtensionError:
+                    cfilename, ext = self.get_filename_and_ext(filename + url.suffix, assume_ext=assume_ext)
+            else:
+                cfilename, ext = self.get_filename_and_ext(url_name, assume_ext=assume_ext)
+
+            await self.handle_file(
+                url,
+                scrape_item,
+                filename or url_name,
+                ext,
+                custom_filename=cfilename,
+            )
 
     @final
     @classmethod
@@ -1193,7 +1222,14 @@ class Crawler(HTTPMixin, HLSMixin, ABC):
                 frag=filename,
             )
 
-    async def generic_m3u8(self, scrape_item: ScrapeItem, url: AbsoluteHttpURL | None = None) -> None:
+    async def generic_m3u8(
+        self,
+        scrape_item: ScrapeItem,
+        url: AbsoluteHttpURL | None = None,
+        *,
+        name: str | None = None,
+        keep_query: bool = True,
+    ) -> None:
         url = url or scrape_item.url
         referer = scrape_item.get_referer()
         async with self.catch_errors(url):
@@ -1204,10 +1240,9 @@ class Crawler(HTTPMixin, HLSMixin, ABC):
                 return
 
             headers = {"Referer": str(referer)} if referer else {}
-            m3u8, info = await self.request_m3u8(url, headers=headers)
-            name = url.name or url.parent.name
+            m3u8, info = await self.request_m3u8(url, headers=headers, keep_query=keep_query)
             filename = self.create_custom_filename(
-                url.path,
+                name or url.path,
                 ext := ".mp4",
                 resolution=info and info.resolution,
                 video_codec=info and info.codecs.video,
@@ -1216,7 +1251,7 @@ class Crawler(HTTPMixin, HLSMixin, ABC):
             await self.handle_file(
                 url,
                 scrape_item,
-                name,
+                name or name_from_url(url),
                 ext,
                 m3u8=m3u8,
                 custom_filename=filename,
@@ -1299,7 +1334,13 @@ class API(HTTPMixin, ABC):
     @final
     @property
     def origin(self) -> AbsoluteHttpURL:
-        return ORIGIN.get()
+        return context.ORIGIN.get()
+
+    @final
+    @property
+    def cookies(self) -> SiteCookies:
+        assert self.PRIMARY_URL != API.PRIMARY_URL
+        return self.client.get_cookies(self.PRIMARY_URL)
 
 
 def _make_scrape_mapper_keys(cls: type[Crawler] | Crawler) -> tuple[str, ...]:
@@ -1404,7 +1445,7 @@ def _should_skip_by_config(media_item: MediaItem, config: Config) -> bool:
 
 
 def _prepare_download_path(item: ScrapeItem, domain: str, config: Config) -> Path:
-    if item.retry_info and USE_RETRY_PATH.get():
+    if item.retry_info and context.USE_RETRY_PATH.get():
         return item.retry_info.download_path
 
     path = item.download_folder / item.path
@@ -1478,7 +1519,7 @@ def _prepare_debrid_url(debrid_url: DebridURL) -> DebridURL:
         request_dl_url = debrid_url
 
         async def debrid_url() -> AbsoluteHttpURL:
-            with enter_context(_CHECK_DL_CAPACITY, False):
+            with context.enter(context.CHECK_DL_CAPACITY, False):
                 return await request_dl_url()
 
     return debrid_url

@@ -5,9 +5,9 @@ from http import HTTPStatus
 from typing import TYPE_CHECKING, ClassVar, Literal, final
 
 from cyberdrop_dl import aio
-from cyberdrop_dl.clients.http import HTTPConfig
 from cyberdrop_dl.crawlers.crawler import Crawler, SupportedPaths
 from cyberdrop_dl.exceptions import ScrapeError
+from cyberdrop_dl.network.http import HTTPConfig
 from cyberdrop_dl.url_objects import AbsoluteHttpURL
 from cyberdrop_dl.utils import css, extr_text
 from cyberdrop_dl.utils.dataclass import struct
@@ -134,7 +134,7 @@ class LeakedZoneCrawler(Crawler):
         soup = await self.request_soup(scrape_item.url)
         scrape_item.setup_as_profile("")
 
-        soup, pages = await aio.peek_first(self.web_pager(scrape_item.url))
+        soup, pages = await aio.peek_next(self.web_pager(scrape_item.url))
         if soup.select_one(Selector.PREMIUM_OVERLAY):
             if not photos:
                 photos_url = self.PRIMARY_URL / model / "photo"

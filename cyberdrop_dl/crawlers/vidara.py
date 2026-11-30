@@ -26,11 +26,13 @@ class VidaraCrawler(Crawler):
         "vidwara",
         "viewdara",
         "xca.cymru",
+        "czzbgnw.com",
     )
     SUPPORTED_PATHS: ClassVar[SupportedPaths] = {
         "Video": (
             "/e/<video_id>",
             "/v/<video_id>",
+            "/<video_id>",
         ),
     }
     DOMAIN: ClassVar[str] = "vidara"
@@ -41,7 +43,7 @@ class VidaraCrawler(Crawler):
 
     async def fetch(self, scrape_item: ScrapeItem) -> None:
         match scrape_item.url.parts[1:]:
-            case ["e" | "v", video_id]:
+            case ["e" | "v", video_id] | [video_id]:
                 await self.video(scrape_item, video_id)
             case _:
                 raise ValueError
@@ -86,7 +88,7 @@ class VidaraAPI(API):
         title = resp.get("title")
         if not title:
             html = await self.request_text(self.PRIMARY_URL / "e" / video_id)
-            title = css.select_tag_text(html, "title")
+            title = css.select_text(css.soup(html, parse_only="title"), "title")
 
         return Video(
             id=video_id,

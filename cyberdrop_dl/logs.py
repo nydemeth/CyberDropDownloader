@@ -11,7 +11,7 @@ from enum import StrEnum
 from io import StringIO
 from logging.handlers import QueueHandler, QueueListener
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, final, override
+from typing import TYPE_CHECKING, Any, ClassVar, Final, final, override
 
 from rich._log_render import LogRender
 from rich.console import Console, Group
@@ -19,16 +19,18 @@ from rich.logging import RichHandler
 from rich.padding import Padding
 from rich.text import Text, TextType
 
-from cyberdrop_dl import env, tracebacks
-from cyberdrop_dl.constants import MAIN_LOG_FILE
+from cyberdrop_dl import context, env, tracebacks
+from cyberdrop_dl.constants import MODE_755
 from cyberdrop_dl.exceptions import CDLConfigRuntimeErrorsGroup
-from cyberdrop_dl.utils import dates, enter_context, truncated_preview
+from cyberdrop_dl.utils import dates, truncated_preview
 
 if TYPE_CHECKING:
     import datetime as dt
     from collections.abc import Callable, Generator, Iterable
 
+    from pydantic.types import Secret
     from rich.console import ConsoleRenderable
+    from rich.segment import Segment
 
 
 logger = logging.getLogger("cyberdrop_dl")
@@ -54,20 +56,32 @@ class HandlerName(StrEnum):
     DEBUG_LOG = "cdl-debug-log-file"
 
 
+@final
 class RedactedConsole(Console):
-    """Custom console to remove username from logs"""
+    """Custom console to remove sensitive info from logs"""
+
+    secrets: set[Secret[str]] | None = None
+    REDACTED: Final = "[REDACTED]"
+    SECRET_MIN_LEN: Final = 5
 
     @override
-    def _render_buffer(self, buffer) -> str:
-        return self._redact_message(super()._render_buffer(buffer))
+    def _render_buffer(self, buffer: Iterable[Segment]) -> str:
+        msg = self._redact_username(super()._render_buffer(buffer))
+        if self.secrets:
+            for len_, secret in sorted(((len(s.get_secret_value()), s) for s in self.secrets), reverse=True):
+                if len_ < self.SECRET_MIN_LEN:
+                    self.secrets.discard(secret)
+                else:
+                    msg = msg.replace(secret.get_secret_value(), self.REDACTED)
+        return msg
 
     @classmethod
-    def _redact_message(cls, message: object) -> str:
+    def _redact_username(cls, message: object) -> str:
         redacted = str(message)
         for sep in ("\\", "\\\\", "/"):
             as_tail = sep + _USER_NAME
             as_part = _USER_NAME + sep
-            redacted = redacted.replace(as_tail, f"{sep}[REDACTED]").replace(as_part, f"[REDACTED]{sep}")
+            redacted = redacted.replace(as_tail, f"{sep}{cls.REDACTED}").replace(as_part, f"{cls.REDACTED}{sep}")
         return redacted
 
 
@@ -119,7 +133,7 @@ class CDLFormater(logging.Formatter):
     _CDL_FORMAT: ClassVar[logging.PercentStyle] = logging.PercentStyle("%(message)s")
 
     def formatMessage(self, record: logging.LogRecord) -> str:  # noqa: N802
-        if record.name.startswith("cyberdrop_dl"):
+        if record.name.startswith("cyberdrop_dl") or record.name == "__main__":
             content = self._CDL_FORMAT.format(record)
 
         else:
@@ -235,7 +249,7 @@ def _threaded_logger(
     q_listener: QueueListener = QueueListener(q, log_handler, respect_handler_level=True)
     q_listener.start()
 
-    with enter_context(context_var, q_listener) if context_var else contextlib.nullcontext():
+    with context.enter(context_var, q_listener) if context_var else contextlib.nullcontext():
         logging.getLogger().addHandler(q_handler)
         try:
             yield q_handler
@@ -361,7 +375,7 @@ def setup_file_logging(
     level: int = logging.DEBUG,
     log_http_traffic: bool = True,
 ) -> Generator[None]:
-    file.parent.mkdir(parents=True, exist_ok=True)
+    file.parent.mkdir(mode=MODE_755, parents=True, exist_ok=True)
     import mega
 
     LOG_HTTP_TRAFFIC.set(log_http_traffic)
@@ -371,10 +385,10 @@ def setup_file_logging(
     with (
         _setup_debug_logger() as debug_log_file,
         file.open("w", encoding="utf8", errors="backslashreplace") as fp,
-        enter_context(MAIN_LOG_FILE, file),
-        enter_context(mega.LOG_HTTP_TRAFFIC, log_http_traffic),
-        enter_context(mega.LOG_HTTP_TRAFFIC_LEVEL, logging.INFO),
-        enter_context(mega.LOG_FILE_PROGRESS, False),
+        context.enter(context.MAIN_LOG_FILE, file),
+        context.enter(mega.LOG_HTTP_TRAFFIC, log_http_traffic),
+        context.enter(mega.LOG_HTTP_TRAFFIC_LEVEL, logging.INFO),
+        context.enter(mega.LOG_FILE_PROGRESS, False),
         _threaded_logger(
             log_handler=LogHandler(
                 level=logging.DEBUG,
@@ -390,11 +404,11 @@ def setup_file_logging(
         try:
             yield
         except CDLConfigRuntimeErrorsGroup as e:
-            with enter_context(_LOG_TO_CONSOLE, False):
+            with context.enter(_LOG_TO_CONSOLE, False):
                 logger.critical("Unrecoverable error", exc_info=e.with_traceback(None))
             raise
         except Exception:
-            with enter_context(_LOG_TO_CONSOLE, False):
+            with context.enter(_LOG_TO_CONSOLE, False):
                 logger.critical("Unrecoverable error", exc_info=True)
             raise
 
@@ -451,7 +465,7 @@ def capture_logs() -> Generator[StringIO]:
 
 def export_logs(*, size_limit: float | None = None) -> bytes:
     flush_logs()
-    log_file = MAIN_LOG_FILE.get()
+    log_file = context.MAIN_LOG_FILE.get()
     if size_limit and log_file.stat().st_size > size_limit:
         raise RuntimeError(f"Logs file '{log_file}' is too big. Max size expected: {size_limit}")
     return log_file.read_bytes()
@@ -464,6 +478,15 @@ def flush_logs() -> None:
     listener.start()
 
 
+def redact_from_logs(secrets: Iterable[Secret[str]]) -> None:
+    for handler in _MAIN_LOG_LISTENER.get().handlers:
+        if isinstance(handler, RichHandler) and type(handler.console) is RedactedConsole:
+            if handler.console.secrets is None:
+                handler.console.secrets = set()
+
+            handler.console.secrets.update(secrets)
+
+
 def disable_console_logging():
     try:
         listener = _CONSOLE_LOG_LISTENER.get()
@@ -472,7 +495,7 @@ def disable_console_logging():
     else:
         listener.stop()
         listener.start()
-    return enter_context(_LOG_TO_CONSOLE, False)
+    return context.enter(_LOG_TO_CONSOLE, False)
 
 
 @contextlib.contextmanager

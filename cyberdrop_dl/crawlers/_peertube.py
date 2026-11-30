@@ -7,10 +7,10 @@ from pydantic import dataclasses
 
 from cyberdrop_dl import aio
 from cyberdrop_dl.cache import disk_cached_method
-from cyberdrop_dl.clients.http import HTTPConfig
 from cyberdrop_dl.crawlers.crawler import API, Crawler, SupportedDomains, SupportedPaths
 from cyberdrop_dl.exceptions import ScrapeError
 from cyberdrop_dl.mediaprops import ISO639Subtitle, Resolution
+from cyberdrop_dl.network.http import HTTPConfig
 from cyberdrop_dl.url_objects import AbsoluteHttpURL, MuxVideo, ScrapeItem
 from cyberdrop_dl.utils import unique
 from cyberdrop_dl.utils.dataclass import deserialize
@@ -164,7 +164,14 @@ class PeerTubeAPI(API):
     async def captions(self, video_id: str, password: str | None) -> list[ISO639Subtitle]:
         url = self.origin / "api/v1/videos" / video_id / "captions"
         resp = await self.request_json(url, headers=self.headers(password))
-        return [ISO639Subtitle(sub["fileUrl"], sub["language"]["id"], sub["language"]["label"]) for sub in resp["data"]]
+        return [
+            ISO639Subtitle(
+                url=sub["fileUrl"],
+                lang_code=sub["language"]["id"],
+                name=sub["language"]["label"],
+            )
+            for sub in resp["data"]
+        ]
 
     async def playlist(self, playlist_id: str, kind: str) -> dict[str, Any]:
         url = self.origin / "api/v1" / kind / playlist_id

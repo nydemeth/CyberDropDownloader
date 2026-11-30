@@ -22,6 +22,99 @@ All notable changes to this project will be documented here. For more details, v
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [10.17.3] - 2026-11-28
+
+### Fixed
+
+- Errors trying to log some failed downloads
+
+## [10.17.2] - 2026-11-28
+
+### Changed
+
+- Redact sensitive authentication info from HTTP headers and request payloads in the main log file
+
+### Deprecated
+
+- Python compiled with an SQLite version lower than v3.37.0 won't be supported on the next major release
+
+### Fixed
+
+- `retry` commands not working from the CLI
+
+## [10.17.1] - 2026-11-26
+
+### Changed:
+
+- Create a backup of the entire database before any auto update
+
+### Fixed
+
+- Handle media with malformed/no names (Patreon)
+
+## [10.17.0] - 2026-11-22
+
+### Added
+
+- New `--no-preallocate` option
+- Smugmug support
+- ImgChest support
+- Vidsonic support
+- Idagio support
+- Bitchute support
+- Soundcloud support
+- Picstate support
+- Filmarchiv.at support
+- Imagetwist support
+- Elitebabes support
+- Mashable video article support
+- Untitled.stream support
+- Tinglr support
+- Screenrec support
+- xErotica support
+- Blep support
+- Floofgens support
+- Danbooru support
+- E926 support
+- Hmofa support
+- WhiteKitten support
+- Bleachbooru support
+- Borvarbooru support
+- Direct streams support (BunnyCDN)
+- Posts and users support (Pimpandhost)
+- Support more URL formats (Vidara)
+
+### Deprecated
+
+- `--crawlers.clonr.use-source` and `--crawlers.clonr.zip` will be removed on the next major release
+
+### Removed
+
+- Clonr.co support (no longer exists)
+
+### Fixed
+
+- Propagate manifest query params to segments (HLS)
+- Albums and single pictures (Pimpandhost)
+- Switch to v2 API (e621)
+- Single post downloads (Cara.app)
+- Single images and galleries (Imx.to)
+- Only the first 1000 images in a gallery being downloaded (Imx.to)
+- Update API key URL (Flickr)
+- Update crawler to new site design (Hotpic)
+- Archive (`.zip`) downloads (Imagepond)
+- Video downloads (Desivideo)
+- Video downloads (Erome.fan)
+- Update crawler to new site design (Pimpbunny)
+- Image and video extraction (Fsiblog)
+- Videos and search results (Masahub)
+- `403 - Forbidden` on every post (Nsfw.xxx)
+- Episode extraction (OnePace)
+- Video extraction and search results (MyDesi)
+- Galleries (Pixhost)
+- Files from a filesystem URL being skipped if their thumbnail was already downloaded (PixelDrain/Nova)
+- Wrong file extension for thumbnails of filesystem files (PixelDrain/Nova)
+
 ## [10.16.0] - 2026-11-15
 
 ### Added

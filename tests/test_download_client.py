@@ -3,12 +3,12 @@ from pathlib import Path
 import pytest
 from multidict import CIMultiDict
 
-from cyberdrop_dl.clients.downloads import DownloadClient, _check_content_type, _get_content_type, resolve_download_dir
+from cyberdrop_dl import context
 from cyberdrop_dl.config import Config
-from cyberdrop_dl.constants import USE_RETRY_PATH
 from cyberdrop_dl.exceptions import InvalidContentTypeError
 from cyberdrop_dl.manager import Manager
-from cyberdrop_dl.utils import enter_context
+from cyberdrop_dl.network.downloads import DownloadClient, _check_content_type, _is_utf8_file, resolve_download_dir
+from cyberdrop_dl.network.headers import get_content_type
 
 
 @pytest.mark.parametrize(
@@ -33,7 +33,7 @@ def test_chunk_size_is_never_greater_that_speed_limit(manager: Manager, limit: i
 
 def test_get_content_type() -> None:
     def get(value: str) -> str:
-        content_type = _get_content_type(CIMultiDict({"content-type": value}))
+        content_type = get_content_type(CIMultiDict({"content-type": value}))
         assert content_type
         return content_type
 
@@ -50,7 +50,7 @@ def test_check_content_type() -> None:
 
 
 def test_get_content_type_missing_headers() -> None:
-    assert _get_content_type({}) is None
+    assert get_content_type({}) is None
 
 
 class TestResolveDownloadDir:
@@ -80,7 +80,7 @@ class TestResolveDownloadDir:
     def test_returns_download_folder_when_retry_path_enabled(self, config: Config) -> None:
         download_folder = Path("/not_relative/to/download/dir")
 
-        with enter_context(USE_RETRY_PATH, True):
+        with context.enter(context.USE_RETRY_PATH, True):
             result = resolve_download_dir(download_folder, config)
 
         assert result == download_folder
@@ -95,3 +95,64 @@ class TestResolveDownloadDir:
         config.subfolders.create = False
         with pytest.raises(ValueError, match="is not in the subpath of"):
             resolve_download_dir(download_folder, config)
+
+
+# ruff: noqa: UP012
+class TestIsUtf8File:
+    @pytest.mark.parametrize(
+        "content",
+        [
+            b"",
+            b"Hello, world!",
+            "Hello, 世界!".encode("utf-8"),
+            "Café".encode("utf-8"),
+            "😀".encode("utf-8"),
+            "Line 1\nLine 2\r\n".encode("utf-8"),
+            b"\x00\x01\x02",
+        ],
+    )
+    def test_valid_utf8_files(self, tmp_path: Path, content: bytes) -> None:
+        file = tmp_path / "valid.txt"
+        file.write_bytes(content)
+        assert _is_utf8_file(file) is True
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            b"\xff",
+            b"\xfe",
+            b"\x80",
+            b"\xc0\xaf",
+            b"\xed\xa0\x80",
+            b"\xf4\x90\x80\x80",
+            b"\xe2\x82",
+            b"\xf0\x9f\x98",
+            b"Hello \xff world",
+        ],
+    )
+    def test_invalid_utf8_files(self, tmp_path: Path, content: bytes) -> None:
+        file = tmp_path / "invalid.txt"
+        file.write_bytes(content)
+        assert _is_utf8_file(file) is False
+
+    def test_multibyte_character_across_chunk_boundary(self, tmp_path: Path) -> None:
+        file = tmp_path / "boundary.txt"
+        file.write_bytes(b"a" * 8191 + "€".encode("utf-8"))
+        assert _is_utf8_file(file) is True
+
+    def test_invalid_sequence_across_chunk_boundary(self, tmp_path: Path):
+        file = tmp_path / "boundary_invalid.txt"
+        file.write_bytes(b"a" * 8191 + b"\xe2\x28\xa1")
+
+        assert _is_utf8_file(file) is False
+
+    def test_incomplete_sequence_after_chunk_boundary(self, tmp_path: Path) -> None:
+        file = tmp_path / "incomplete.txt"
+        file.write_bytes(b"a" * 8192 + b"\xe2\x82")
+        assert _is_utf8_file(file) is False
+
+    def test_missing_file_raises_error(self, tmp_path: Path) -> None:
+        file = tmp_path / "missing.txt"
+
+        with pytest.raises(FileNotFoundError):
+            _is_utf8_file(file)

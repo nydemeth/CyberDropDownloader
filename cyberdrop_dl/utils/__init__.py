@@ -1,31 +1,20 @@
 from __future__ import annotations
 
-import contextlib
 import itertools
 import logging
 import operator
-import sys
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, Concatenate, Self, cast, overload
+from typing import TYPE_CHECKING, Any, Self, cast, final, overload
 
 from cyberdrop_dl.constants import MISSING
 from cyberdrop_dl.exceptions import ScrapeError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Iterator
-    from contextvars import ContextVar
 
 
+__tracebackhide__ = True
 logger = logging.getLogger(__name__)
-
-
-@contextlib.contextmanager
-def enter_context[T](context_var: ContextVar[T], value: T, /) -> Generator[None]:
-    token = context_var.set(value)
-    try:
-        yield
-    finally:
-        context_var.reset(token)
 
 
 def extract_text(text: str, /, start: str, end: str, pos: int | None = None) -> tuple[int, str]:
@@ -63,57 +52,6 @@ class TextExtractor:
                 yield self(start, end)
             except ValueError:
                 return
-
-
-def get_system_information() -> dict[str, Any]:
-    import platform
-    import sqlite3
-    import ssl
-
-    import certifi
-    import wassima
-
-    def get_common_name() -> str:
-        system = platform.system()
-
-        if system == "Linux":
-            try:
-                return platform.freedesktop_os_release()["PRETTY_NAME"]
-            except OSError:
-                pass
-
-        if system == "Android" and sys.version_info >= (3, 13):
-            ver = platform.android_ver()
-            os_name = f"{system} {ver.release}"
-            for component in (ver.manufacturer, ver.model, ver.device):
-                if component:
-                    os_name += f" ({component})"
-            return os_name
-
-        default = platform.platform(aliased=True, terse=True).replace("-", " ")
-        if system == "Windows" and (edition := platform.win32_edition()):
-            return f"{default} {edition}"
-        return default
-
-    system_info = (
-        {
-            "prefix": sys.prefix,
-            "executable": sys.executable,
-            "GIL enabled": sys._is_gil_enabled() if sys.version_info >= (3, 13) else True,
-        }
-        | platform.uname()._asdict()
-        | {
-            "architecture": str(platform.architecture()),
-            "python": f"{platform.python_version()} {platform.python_implementation()}",
-            "common_name": get_common_name(),
-            "sqlite": sqlite3.sqlite_version,
-            "certifi": certifi.__version__,
-            "wassima": wassima.__version__,
-            "openSSL": ssl.OPENSSL_VERSION,
-        }
-    )
-    _ = system_info.pop("node", None)
-    return system_info
 
 
 def is_blob_or_svg(link: str) -> bool:
@@ -161,29 +99,11 @@ def b64_pad(b64_string: str) -> str:
     return b64_string
 
 
-def bind_fn[T, **P, R](
-    func: Callable[Concatenate[T, P], R],
-    value: T,
-) -> Callable[P, R]:
-    """Bind `value` as the first positional argument of `func`.
-
-    The returned callable accepts the rest of `func`'s arguments.
-
-    Similiar to functools.partial but this preserves type annotations
-    """
-
-    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-        return func(value, *args, **kwargs)
-
-    return wrapper
-
-
-type AnythingButTuple = (
+type AnythingButTupleOrList = (
     str
     | bytes
     | int
     | float
-    | list[Any]
     | Mapping[Any, Any]
     | set[Any]
     | frozenset[Any]
@@ -196,30 +116,88 @@ type AnythingButTuple = (
 
 
 @overload
-def strict_variadic[T: AnythingButTuple](value: T) -> tuple[T, ...]: ...
+def strict_variadic[T: AnythingButTupleOrList](value: T) -> tuple[T, ...]: ...
 
 
 @overload
-def strict_variadic[T: AnythingButTuple](value: tuple[T, ...]) -> tuple[T, ...]: ...
+def strict_variadic[T: AnythingButTupleOrList](value: tuple[T, ...]) -> tuple[T, ...]: ...
+
+
+@overload
+def strict_variadic[T: AnythingButTupleOrList](value: list[T]) -> list[T]: ...
 
 
 @overload
 def strict_variadic[T: tuple[Any, ...]](value: T) -> T: ...
 
 
-def strict_variadic(value: Any) -> tuple[Any, ...]:
-    if type(value) is tuple:
+def strict_variadic(value: Any) -> tuple[Any, ...] | list[Any]:
+    if type(value) in {tuple, list}:
         return value
     return (value,)
+
+
+@final
+class _NestedItemGetter:
+    def __init__(self, keys: tuple[str | int, ...]) -> None:
+        assert keys
+        self.keys: tuple[str | int, ...] = keys
+
+    def __call__(self, obj: Any) -> Any:
+        path: list[str | int] = []
+        for key in self.keys:
+            path.append(key)
+            try:
+                obj = obj[key]
+            except (KeyError, TypeError):
+                raise KeyError(str(path)) from None
+
+        return obj
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({', '.join(map(repr, self.keys))})"
+
+
+@final
+class _NestedItemSetter:
+    def __init__(self, keys: tuple[str | int, ...]) -> None:
+        assert keys
+        self.keys = keys
+        self._lead_keys = keys[:-1]
+        self._tail = keys[-1]
+
+    __repr__ = _NestedItemGetter.__repr__
+
+    def __call__(self, obj: Any, value: object) -> None:
+        for key in self._lead_keys:
+            try:
+                obj = obj[key]
+            except KeyError:
+                obj[key] = {}
+                obj = obj[key]
+
+        obj[self._tail] = value
+
+
+def nested_itemgetter(key: str | int, *keys: str | int) -> _NestedItemGetter:
+    return _NestedItemGetter((key, *keys))
+
+
+def nested_itemsetter(key: str | int, *keys: str | int) -> _NestedItemSetter:
+    return _NestedItemSetter((key, *keys))
+
+
+def identity[T](obj: T) -> T:
+    return obj
 
 
 class Deduper[R]:
     def __init__(self, get_key: Callable[[Any], R] | None = None) -> None:
         self.seen: set[R] = set()
-        self.get_key: Callable[[Any], R] | None = get_key
+        self.get_key: Callable[[Any], R] = get_key if get_key is not None else identity
 
     def __contains__(self, obj: Any) -> bool:
-        lookup = obj if self.get_key is None else self.get_key(obj)
+        lookup = self.get_key(obj)
         if lookup in self.seen:
             return True
         self.seen.add(lookup)
@@ -249,7 +227,7 @@ class Deduper[R]:
 
 def unique[T](itr: Iterable[T], /, key: Callable[[T], Any] | None = None) -> Iterable[T]:
     if key is None:
-        return dict.fromkeys(itr)
+        return dict.fromkeys(itr).keys()
     return Deduper(key).filter(itr)
 
 
@@ -257,3 +235,39 @@ def next_or_error[T](itr: Iterable[T], name: str) -> T:
     for item in itr:
         return item
     raise ScrapeError(422, f"Unable to find {name}")
+
+
+def catch[**P, R](
+    fn: Callable[P, R], exc: tuple[type[Exception], ...] | type[Exception] = Exception
+) -> Callable[P, R | None]:
+
+    def call(*args: P.args, **kwargs: P.kwargs) -> R | None:
+        try:
+            return fn(*args, **kwargs)
+        except exc:
+            return None
+
+    return call
+
+
+def remove_quotes(string: str) -> str:
+    if len(string) > 1:
+        start, end = string[0], string[-1]
+        if start in {"'", '"'} and start == end:
+            return string[1:-1]
+    return string
+
+
+def transform_generator[**P, T, R](
+    converter: Callable[[Iterable[T]], R],
+) -> Callable[[Callable[P, Iterable[T]]], Callable[P, R]]:
+    def decorator(
+        func: Callable[P, Iterable[T]],
+    ) -> Callable[P, R]:
+
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+            return converter(func(*args, **kwargs))
+
+        return wrapper
+
+    return decorator

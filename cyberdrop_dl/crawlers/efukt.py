@@ -5,8 +5,8 @@ from http import HTTPStatus
 from typing import TYPE_CHECKING, ClassVar, final
 
 from cyberdrop_dl import aio
-from cyberdrop_dl.clients import etag
 from cyberdrop_dl.crawlers.crawler import Crawler, SupportedPaths, URLConfig
+from cyberdrop_dl.network import etag
 from cyberdrop_dl.url_objects import AbsoluteHttpURL
 from cyberdrop_dl.utils import css, dates
 from cyberdrop_dl.utils.errors import error_handling_wrapper
@@ -83,7 +83,7 @@ class EfuktCrawler(Crawler):
 
     @error_handling_wrapper
     async def series(self, scrape_item: ScrapeItem) -> None:
-        soup, pages = await aio.peek_first(self.web_pager(scrape_item.url))
+        soup, pages = await aio.peek_next(self.web_pager(scrape_item.url))
         title = css.select_text(soup, Selector.TITLE)
         scrape_item.setup_as_album(self.create_title(f"{title} [series]"))
 

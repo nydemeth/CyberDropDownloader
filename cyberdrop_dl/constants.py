@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import datetime as dt
 import time
-from contextvars import ContextVar
 from enum import StrEnum, auto
 from typing import TYPE_CHECKING, Any, Literal, final
 
@@ -21,13 +20,12 @@ LOGS_DATE_FORMAT = "%Y_%m_%d"
 START_TIME = time.monotonic()
 STARTUP_TIME_STR = dt.datetime.now().strftime(LOGS_DATETIME_FORMAT)  # noqa: DTZ005
 CDL_USER_AGENT = f"cyberdrop-dl/{__version__}"
+MODE_755 = 0o755
 
 
 MISSING: Any = Sentinel("MISSING")
 HttpMethod = Literal["GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD", "TRACE", "PATCH", "QUERY"]
 
-MAIN_LOG_FILE: ContextVar[Path] = ContextVar("MAIN_LOG_FILE")
-USE_RETRY_PATH: ContextVar[bool] = ContextVar("USE_RETRY_PATH", default=False)
 
 DEFAULT_PARAMETER = Parameter(
     negative_iterable=[],
@@ -90,9 +88,13 @@ class HashMode(CIStrEnum):
 class FileExt:
     IMAGE = frozenset(
         {
+            ".avif",
+            ".bmp",
             ".gif",
             ".gifv",
             ".heic",
+            ".heif",
+            ".ico",
             ".jfif",
             ".jif",
             ".jpe",
@@ -122,33 +124,51 @@ class FileExt:
             ".mp4",
             ".mpe",
             ".mpeg",
+            ".mpeg1",
+            ".mpeg2",
+            ".mpeg4",
             ".mpg",
             ".mpv",
             ".mts",
-            ".ogg",
             ".ogv",
             ".qt",
             ".swf",
             ".ts",
+            ".vob",
+            ".vp9",
             ".webm",
             ".wmv",
         }
     )
     AUDIO = frozenset(
         {
+            ".aac",
+            ".aiff",
+            ".alac",
+            ".dts",
+            ".f4a",
+            ".f4b",
             ".flac",
             ".m4a",
+            ".mid",
             ".mka",
             ".mp3",
+            ".mp4a",
+            ".mpa",
+            ".oga",
+            ".ogg",
+            ".vorbis",
             ".wav",
+            ".weba",
         }
     )
     SUBTITLES = frozenset(
         {
-            ".vtt",
-            ".sub",
-            ".srt",
             ".ass",
+            ".srt",
+            ".ssa",
+            ".sub",
+            ".vtt",
         }
     )
     TEXT = SUBTITLES | frozenset(
@@ -166,6 +186,7 @@ class FileExt:
             ".bz2",
             ".gz",
             ".tar",
+            ".lzma",
             ".zip",
         }
     )

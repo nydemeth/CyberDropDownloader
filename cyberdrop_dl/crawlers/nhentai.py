@@ -4,9 +4,9 @@ import random
 from typing import TYPE_CHECKING, Any, ClassVar, final
 
 from cyberdrop_dl import aio
-from cyberdrop_dl.clients.http import HTTPConfig
 from cyberdrop_dl.crawlers.crawler import Crawler, SupportedPaths
 from cyberdrop_dl.exceptions import LoginError
+from cyberdrop_dl.network.http import HTTPConfig
 from cyberdrop_dl.url_objects import AbsoluteHttpURL
 from cyberdrop_dl.utils import css
 from cyberdrop_dl.utils.errors import error_handling_wrapper
@@ -57,7 +57,7 @@ class NHentaiCrawler(Crawler):
 
     @error_handling_wrapper
     async def collection(self, scrape_item: ScrapeItem, collection_type: str) -> None:
-        soup, pages = await aio.peek_first(self.web_pager(scrape_item.url, impersonate=True))
+        soup, pages = await aio.peek_next(self.web_pager(scrape_item.url, impersonate=True))
         title = self.create_title(_get_title(soup, collection_type))
         scrape_item.setup_as_album(title)
 

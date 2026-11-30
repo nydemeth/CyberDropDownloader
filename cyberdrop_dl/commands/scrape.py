@@ -10,12 +10,12 @@ from cyclopts import Parameter, Token
 from cyclopts.group import Group
 
 from cyberdrop_dl import aio
+from cyberdrop_dl.appdata import AppData
 from cyberdrop_dl.commands import CLIarguments
 from cyberdrop_dl.commands._compat import check_for_v9_files
 from cyberdrop_dl.config import Config
-from cyberdrop_dl.config.appdata import AppData
 from cyberdrop_dl.exceptions import CDLConfigRuntimeErrorsGroup
-from cyberdrop_dl.logs import log_spacer, set_console_level, setup_file_logging
+from cyberdrop_dl.logs import log_spacer, redact_from_logs, set_console_level, setup_file_logging
 from cyberdrop_dl.models.validators import to_yarl_url
 from cyberdrop_dl.scrape_source import URLsSource
 from cyberdrop_dl.url_objects import AbsoluteHttpURL
@@ -39,6 +39,7 @@ def scrape(manager: Manager, source: URLsSource | RetryScrapeSource) -> None:
         level=manager.config.logs.effective_level,
         log_http_traffic=manager.config.logs.http_traffic,
     ):
+        redact_from_logs(manager.config.auth.secrets())
         aio.run(_scrape(manager, source))
 
 
@@ -54,6 +55,11 @@ async def _scrape(manager: Manager, source: URLsSource | RetryScrapeSource) -> N
     async with manager.database:
         log_spacer()
         logger.info("Starting CDL...")
+        if manager.config.preallocate:
+            from cyberdrop_dl.database.common import pre_allocate_250mb
+
+            await pre_allocate_250mb(manager.database.conn)
+
         async with ScrapeMapper(manager)() as scrape_mapper:
             stats = await scrape_mapper.run(source)
             scrape_mapper.shutdown()
@@ -227,7 +233,7 @@ def _check_ffmpeg(config: Config) -> None:
         errors.append(exc)
 
     if errors:
-        raise CDLConfigRuntimeErrorsGroup("Some config options are impossible to fulfill", errors)
+        raise CDLConfigRuntimeErrorsGroup("Some config options are impossible to fulfill", tuple(errors))
 
 
 def _perform_cleanup(config: Config) -> None:

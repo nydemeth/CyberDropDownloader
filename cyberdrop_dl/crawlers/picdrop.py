@@ -5,11 +5,9 @@ import dataclasses
 import json
 from typing import TYPE_CHECKING, Any, ClassVar, Self, override
 
-from typing_extensions import AsyncGenerator
-
 from cyberdrop_dl import aio
-from cyberdrop_dl.clients.http import HTTPConfig
 from cyberdrop_dl.crawlers.crawler import API, Crawler, SupportedPaths
+from cyberdrop_dl.network.http import HTTPConfig
 from cyberdrop_dl.url_objects import AbsoluteHttpURL
 from cyberdrop_dl.utils import extr_text
 from cyberdrop_dl.utils.dataclass import deserialize
@@ -17,6 +15,8 @@ from cyberdrop_dl.utils.errors import error_handling_wrapper
 from cyberdrop_dl.utils.urls import remove_query_params
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
+
     from cyberdrop_dl.url_objects import ScrapeItem
 
 
